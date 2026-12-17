@@ -7,6 +7,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
+import { isAdminRequest } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +16,10 @@ export async function GET(
   { params }: { params: { id: string } }
 ) {
   try {
+    if (!isAdminRequest(request)) {
+      return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
+    }
+
     const { id } = params;
 
     const { data, error } = await supabase

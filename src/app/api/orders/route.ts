@@ -9,11 +9,16 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
+import { isAdminRequest } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
+    if (!isAdminRequest(request)) {
+      return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
+    }
+
     const url = new URL(request.url);
     const status = url.searchParams.get("status");
     const limit = parseInt(url.searchParams.get("limit") ?? "50");

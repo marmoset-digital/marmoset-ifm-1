@@ -107,7 +107,11 @@ function buildJobDescription(order: ParsedOrder): string {
   lines.push(`Subtotal: $${order.pricing.subtotal.toFixed(2)}`);
   lines.push(`Area Loading (${order.jobDetails.generalLocation}): $${order.pricing.areaLoading.toFixed(2)}`);
   lines.push(`GST: $${order.pricing.gst.toFixed(2)}`);
-  if (order.pricing.couponCode) {
+  if (order.pricing.discount > 0) {
+    lines.push(
+      `Discount${order.pricing.couponCode ? ` (${order.pricing.couponCode})` : ""}: -$${order.pricing.discount.toFixed(2)}`
+    );
+  } else if (order.pricing.couponCode) {
     lines.push(`Coupon: ${order.pricing.couponCode}`);
   }
   lines.push(`TOTAL: $${order.pricing.total.toFixed(2)}`);

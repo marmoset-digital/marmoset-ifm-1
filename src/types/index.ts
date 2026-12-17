@@ -58,7 +58,8 @@ export interface ParsedOrder {
     hydraulicEngineerName: string;        // Field 86
     hydraulicEngineerPhone: string;       // Field 87
     serviceType: ServiceType;             // Field 17
-    generalLocation: string;              // Field 67
+    generalLocation: string;              // Field 67 — resolved name, e.g. "Fairfield - Liverpool"
+    generalLocationCode: string;          // Field 67 — raw choice value, e.g. "AL7"
     rockOrSandAccepted: boolean;          // Field 81
     exclusionsAccepted: boolean;          // Field 80
     termsAccepted: boolean;               // Field 79
@@ -85,15 +86,19 @@ export interface ParsedOrder {
   pricing: {
     subtotal: number;         // Field 65
     areaLoading: number;      // Field 73
-    subtotalWithLoading: number; // Field 70
+    subtotalWithLoading: number; // Derived: subtotal + areaLoading (field 70 was removed from the form)
     gst: number;              // Field 74
     couponCode: string;       // Field 77
+    discount: number;         // Derived: (subtotalWithLoading + gst) - total
     total: number;            // Field 72
   };
 
   // Payment
   payment: {
-    method: PaymentMethod;    // Field 84
+    method: PaymentMethod;        // Field 84
+    transactionId: string | null; // GF entry `transaction_id` (eWAY add-on)
+    gfPaymentStatus: string;      // GF entry `payment_status`, e.g. "Paid"
+    gfPaymentAmount: number;      // GF entry `payment_amount`
   };
 }
 
@@ -135,17 +140,18 @@ export interface PipeRun {
 }
 
 export interface DrivewayFinish {
-  required: "No" | "Yes (1 of them)" | "Yes (2 of them)";
+  // Resolved label. GF field 28 stores "No" | "1" | "2" as the choice value.
+  required: string;
   price: number;
 }
 
 export interface GrateOption {
-  required: "No" | "Yes - Load Rating Class C" | "Yes - Load Rating Class D";
+  required: string;
   price: number;
 }
 
 export interface MeshPlateOption {
-  required: "No" | "Yes - Just One (1)" | "Yes - Two (2) in Total";
+  required: string;
   price: number;
 }
 

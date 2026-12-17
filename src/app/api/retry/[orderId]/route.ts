@@ -1,23 +1,52 @@
 // ===========================================
-// API: RETRY FAILED SYNC
+// API: RETRY A FAILED SYNC
 // ===========================================
-// POST /api/retry/[orderId]
+// POST /api/retry/[orderId]?service=servicem8|xero
 //
-// Retries failed ServiceM8 or Xero syncs for a specific order.
-// Query param: ?service=servicem8|xero
+// Re-runs a failed ServiceM8 or Xero sync for one order.
 
 import { NextRequest, NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
+import { isAdminRequest } from "@/lib/auth";
 import { syncToServiceM8 } from "@/lib/services/servicem8";
 import { syncToXero } from "@/lib/services/xero";
+import type { ParsedOrder } from "@/types";
 
 export const dynamic = "force-dynamic";
+
+/**
+ * Replace the sync record for a table, so a retry works whether or not a row
+ * already exists. The previous version used update(), which quietly affected
+ * zero rows when the first attempt never wrote one.
+ */
+async function replaceSyncRecord(
+  table: "jobs" | "invoices",
+  orderId: string,
+  row: Record<string, unknown>
+) {
+  await supabase.from(table).delete().eq("order_id", orderId);
+  const { error } = await supabase.from(table).insert({
+    order_id: orderId,
+    status: "success",
+    synced_at: new Date().toISOString(),
+    error_message: null,
+    ...row,
+  });
+
+  if (error) {
+    throw new Error(`Failed to record ${table} retry result: ${error.message}`);
+  }
+}
 
 export async function POST(
   request: NextRequest,
   { params }: { params: { orderId: string } }
 ) {
   try {
+    if (!isAdminRequest(request)) {
+      return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
+    }
+
     const { orderId } = params;
     const url = new URL(request.url);
     const service = url.searchParams.get("service");
@@ -29,7 +58,6 @@ export async function POST(
       );
     }
 
-    // Fetch the order
     const { data: order, error } = await supabase
       .from("orders")
       .select("*")
@@ -37,70 +65,63 @@ export async function POST(
       .single();
 
     if (error || !order) {
-      return NextResponse.json(
-        { error: "Order not found" },
-        { status: 404 }
-      );
+      return NextResponse.json({ error: "Order not found" }, { status: 404 });
     }
 
-    const parsedOrder = order.parsed_data;
+    const parsedOrder = order.parsed_data as ParsedOrder;
 
     if (service === "servicem8") {
-      // Only retry if payment is confirmed
+      // A job must never exist before the money does.
       if (
         order.status === "payment_pending" ||
         order.status === "payment_failed"
       ) {
         return NextResponse.json(
-          { error: "Cannot create ServiceM8 job — payment not confirmed" },
+          {
+            error:
+              "Cannot create a ServiceM8 job — payment is not confirmed. " +
+              "Confirm the payment via POST /api/webhooks/eway first.",
+          },
           { status: 422 }
         );
       }
 
       const result = await syncToServiceM8(orderId, parsedOrder);
 
-      await supabase
-        .from("jobs")
-        .update({
-          sm8_job_id: result.jobUuid,
-          sm8_client_id: result.companyUuid,
-          status: "success",
-          error_message: null,
-          synced_at: new Date().toISOString(),
-        })
-        .eq("order_id", orderId);
+      await replaceSyncRecord("jobs", orderId, {
+        sm8_job_id: result.jobUuid,
+        sm8_client_id: result.companyUuid,
+      });
 
       return NextResponse.json({
         success: true,
         service: "servicem8",
         jobUuid: result.jobUuid,
+        companyUuid: result.companyUuid,
       });
     }
 
-    if (service === "xero") {
-      const paymentConfirmed =
-        order.status !== "payment_pending" &&
-        order.payment_method === "Credit Card";
+    // Xero. Record the payment only if the money is already in.
+    const paymentConfirmed =
+      order.payment_method === "Credit Card" &&
+      ["payment_completed", "syncing_servicem8", "syncing_xero", "completed", "partial_failure"].includes(
+        order.status
+      );
 
-      const result = await syncToXero(orderId, parsedOrder, paymentConfirmed);
+    const result = await syncToXero(orderId, parsedOrder, paymentConfirmed);
 
-      await supabase
-        .from("invoices")
-        .update({
-          xero_invoice_id: result.invoiceId,
-          xero_contact_id: result.contactId,
-          status: "success",
-          error_message: null,
-          synced_at: new Date().toISOString(),
-        })
-        .eq("order_id", orderId);
+    await replaceSyncRecord("invoices", orderId, {
+      xero_invoice_id: result.invoiceId,
+      xero_contact_id: result.contactId,
+      amount: order.total_amount,
+    });
 
-      return NextResponse.json({
-        success: true,
-        service: "xero",
-        invoiceId: result.invoiceId,
-      });
-    }
+    return NextResponse.json({
+      success: true,
+      service: "xero",
+      invoiceId: result.invoiceId,
+      contactId: result.contactId,
+    });
   } catch (err) {
     console.error("[Retry] Error:", err);
     return NextResponse.json(

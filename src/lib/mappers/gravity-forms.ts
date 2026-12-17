@@ -3,7 +3,16 @@
 // ===========================================
 // Maps raw GF webhook field IDs to our structured ParsedOrder type.
 // Field IDs reference the Stormwater Services Order Form V1.
+//
+// IMPORTANT: the Gravity Forms Webhooks add-on sends the stored ENTRY, so
+// every choice field carries the choice VALUE, not the label shown on screen.
+// Fields 28 and 67 store codes rather than readable text, so both need a
+// lookup — see src/lib/constants/locations.ts.
 
+import {
+  resolveLocationName,
+  resolveDrivewayFinish,
+} from "@/lib/constants/locations";
 import type {
   GravityFormsPayload,
   ParsedOrder,
@@ -33,6 +42,13 @@ function num(payload: GravityFormsPayload, fieldId: string): number {
   const cleaned = raw.replace(/[$,\s]/g, "");
   const parsed = parseFloat(cleaned);
   return isNaN(parsed) ? 0 : parsed;
+}
+
+/**
+ * Round to 2 decimal places, avoiding floating point drift on money.
+ */
+function money(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
 /**
@@ -111,7 +127,7 @@ function parsePiping(payload: GravityFormsPayload): PipeRun[] {
         width,
         lengthMetres: prod.quantity,
         pricePerMetre: prod.price,
-        totalPrice: prod.price * prod.quantity,
+        totalPrice: money(prod.price * prod.quantity),
       });
     }
   }
@@ -123,6 +139,9 @@ function parsePiping(payload: GravityFormsPayload): PipeRun[] {
  * Parse kerb inlet pits (up to 4).
  * Depth fields: 97, 100, 102, 104
  * Product fields: 99, 101, 103, 105
+ *
+ * Field 96 stores "None (0)" for zero, which parseInt reads as NaN — the
+ * `|| 0` fallback handles that correctly.
  */
 function parseKerbInletPits(payload: GravityFormsPayload): KerbInletPit[] {
   const numPits = parseInt(str(payload, "96")) || 0;
@@ -161,6 +180,26 @@ export function mapGravityFormsToOrder(
   payload: GravityFormsPayload,
   entryId: string
 ): ParsedOrder {
+  const locationCode = str(payload, "67");
+
+  const subtotal = num(payload, "65");
+  const areaLoading = num(payload, "73.2");
+
+  // The November 2026 form no longer has field 70 (subtotal + area loading),
+  // so the figure is worked out here. On the earlier form field 70 was
+  // simply F65 + F73, so this gives the same answer for both versions.
+  const subtotalWithLoading = money(subtotal + areaLoading);
+  const gst = num(payload, "74.2");
+  const total = num(payload, "72");
+
+  // The coupon field (77) holds the code, not the amount. Gravity Forms
+  // applies the discount when it calculates the total (field 72), so the
+  // discount is the gap between the pre-coupon amount and the total.
+  // Without this the Xero invoice would be raised for more than the amount
+  // actually charged.
+  const preCoupon = subtotalWithLoading + gst;
+  const discount = total > 0 && preCoupon > total ? money(preCoupon - total) : 0;
+
   return {
     uniqueId: str(payload, "1"),
     gravityFormEntryId: entryId,
@@ -201,9 +240,11 @@ export function mapGravityFormsToOrder(
       hydraulicEngineerName: str(payload, "86"),
       hydraulicEngineerPhone: str(payload, "87"),
       serviceType: str(payload, "17") as ServiceType,
-      generalLocation: str(payload, "67"),
+      generalLocation: resolveLocationName(locationCode),
+      generalLocationCode: locationCode,
       rockOrSandAccepted: str(payload, "81") === "I Accept",
-      exclusionsAccepted: str(payload, "80") === "I Accept All Exclusions Listed Below",
+      exclusionsAccepted:
+        str(payload, "80") === "I Accept All Exclusions Listed Below",
       termsAccepted: str(payload, "79.1") !== "",
     },
 
@@ -212,18 +253,18 @@ export function mapGravityFormsToOrder(
 
     addOns: {
       drivewayFinish: {
-        required: str(payload, "28") as "No" | "Yes (1 of them)" | "Yes (2 of them)",
+        required: resolveDrivewayFinish(str(payload, "28")),
         price: num(payload, "41.2"),
       },
       grates: {
-        required: str(payload, "94") as "No" | "Yes - Load Rating Class C" | "Yes - Load Rating Class D",
+        required: str(payload, "94"),
         price: str(payload, "94").includes("Class D")
           ? num(payload, "29.2")
           : num(payload, "31.2"),
       },
       stepIrons: product(payload, 32),
       meshAndOrificePlates: {
-        required: str(payload, "95") as "No" | "Yes - Just One (1)" | "Yes - Two (2) in Total",
+        required: str(payload, "95"),
         price: num(payload, "30.2"),
       },
       pipeToStreet: {
@@ -236,16 +277,22 @@ export function mapGravityFormsToOrder(
     },
 
     pricing: {
-      subtotal: num(payload, "65"),
-      areaLoading: num(payload, "73.2"),
-      subtotalWithLoading: num(payload, "70"),
-      gst: num(payload, "74.2"),
+      subtotal,
+      areaLoading,
+      subtotalWithLoading,
+      gst,
       couponCode: str(payload, "77"),
-      total: num(payload, "72"),
+      discount,
+      total,
     },
 
     payment: {
       method: str(payload, "84") as PaymentMethod,
+      // Gravity Forms stores the gateway reference on the entry itself, not
+      // in a form field. The eWAY add-on writes `transaction_id`.
+      transactionId: str(payload, "transaction_id") || null,
+      gfPaymentStatus: str(payload, "payment_status"),
+      gfPaymentAmount: num(payload, "payment_amount"),
     },
   };
 }
